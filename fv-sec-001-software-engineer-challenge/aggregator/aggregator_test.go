@@ -373,6 +373,104 @@ func TestSplitFields(t *testing.T) {
 	}
 }
 
+func TestProcessCSV_ReorderedColumns(t *testing.T) {
+	content := `date,clicks,campaign_id,spend,impressions,conversions
+2025-01-01,300,CMP001,45.50,12000,12
+2025-01-01,120,CMP002,28.00,8000,4
+`
+	path := writeTempCSV(t, content)
+	stats, err := ProcessCSV(path)
+	if err != nil {
+		t.Fatalf("ProcessCSV: %v", err)
+	}
+	if len(stats) != 2 {
+		t.Fatalf("expected 2 campaigns, got %d", len(stats))
+	}
+	m := make(map[string]CampaignStats)
+	for _, s := range stats {
+		m[s.CampaignID] = s
+	}
+	assertUint64(t, "CMP001 impressions", 12000, m["CMP001"].TotalImpressions)
+	assertUint64(t, "CMP001 clicks", 300, m["CMP001"].TotalClicks)
+	assertUint64(t, "CMP001 spend cents", 4550, m["CMP001"].TotalSpendCents)
+}
+
+func TestProcessCSV_ExtraColumns(t *testing.T) {
+	content := `campaign_id,date,impressions,clicks,spend,conversions,extra_field
+CMP001,2025-01-01,12000,300,45.50,12,ignored
+CMP002,2025-01-01,8000,120,28.00,4,ignored
+`
+	path := writeTempCSV(t, content)
+	stats, err := ProcessCSV(path)
+	if err != nil {
+		t.Fatalf("ProcessCSV: %v", err)
+	}
+	if len(stats) != 2 {
+		t.Fatalf("expected 2 campaigns, got %d", len(stats))
+	}
+}
+
+func TestProcessCSV_LargeFile_MultiWorker(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "large.csv")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("campaign_id,date,impressions,clicks,spend,conversions\n")
+	// Write >4MB to trigger multi-worker path
+	for i := 0; i < 100000; i++ {
+		fmt.Fprintf(f, "CMP%03d,2025-01-01,%d,%d,%.2f,%d\n",
+			i%10, 10000+i, 300+i%100, 45.50+float64(i%1000)/100, 12+i%20)
+	}
+	f.Close()
+
+	stats, err := ProcessCSV(path)
+	if err != nil {
+		t.Fatalf("ProcessCSV: %v", err)
+	}
+	if len(stats) != 10 {
+		t.Fatalf("expected 10 campaigns, got %d", len(stats))
+	}
+
+	// Verify totals are consistent across repeated runs
+	toMap := func(s []CampaignStats) map[string]CampaignStats {
+		m := make(map[string]CampaignStats)
+		for _, cs := range s {
+			m[cs.CampaignID] = cs
+		}
+		return m
+	}
+	baseline := toMap(stats)
+	for run := 1; run <= 5; run++ {
+		s2, err := ProcessCSV(path)
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		m2 := toMap(s2)
+		for id, b := range baseline {
+			if m2[id] != b {
+				t.Fatalf("run %d: campaign %s mismatch", run, id)
+			}
+		}
+	}
+}
+
+func TestProcessCSV_NoDateColumn(t *testing.T) {
+	content := `campaign_id,impressions,clicks,spend,conversions
+CMP001,12000,300,45.50,12
+`
+	path := writeTempCSV(t, content)
+	stats, err := ProcessCSV(path)
+	if err != nil {
+		t.Fatalf("ProcessCSV should accept CSV without date column: %v", err)
+	}
+	if len(stats) != 1 {
+		t.Fatalf("expected 1 campaign, got %d", len(stats))
+	}
+	assertUint64(t, "CMP001 impressions", 12000, stats[0].TotalImpressions)
+}
+
 // --- Helpers ---
 
 func readOutputCSV(path string) ([][]string, error) {

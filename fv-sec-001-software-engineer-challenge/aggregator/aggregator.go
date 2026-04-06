@@ -104,7 +104,10 @@ func ProcessCSV(inputPath string) ([]CampaignStats, error) {
 				boundaries[i] = fileSize
 				continue
 			}
-			bf.Seek(approx, io.SeekStart)
+			if _, err := bf.Seek(approx, io.SeekStart); err != nil {
+				boundaries[i] = fileSize
+				continue
+			}
 			rn, err := bf.Read(scanBuf)
 			if err != nil || rn == 0 {
 				boundaries[i] = fileSize
@@ -190,7 +193,9 @@ func processChunk(path string, cols columnIndices, start, end int64) (chunkResul
 	}
 	defer f.Close()
 
-	f.Seek(start, io.SeekStart)
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return chunkResult{}, fmt.Errorf("seeking to chunk start: %w", err)
+	}
 	reader := bufio.NewReaderSize(io.LimitReader(f, end-start), 1024*1024)
 
 	stats := make(map[string]*CampaignStats)
@@ -199,7 +204,7 @@ func processChunk(path string, cols columnIndices, start, end int64) (chunkResul
 	skipped := 0
 
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, readErr := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			line = trimNewline(line)
 			if len(line) > 0 {
@@ -208,7 +213,10 @@ func processChunk(path string, cols columnIndices, start, end int64) (chunkResul
 				}
 			}
 		}
-		if err != nil {
+		if readErr != nil {
+			if readErr != io.EOF {
+				return chunkResult{}, fmt.Errorf("reading chunk: %w", readErr)
+			}
 			break
 		}
 	}
@@ -310,7 +318,6 @@ func WriteCSV(outputPath string, stats []CampaignStats) error {
 	if err != nil {
 		return fmt.Errorf("creating output file: %w", err)
 	}
-	defer f.Close()
 
 	w := csv.NewWriter(f)
 
@@ -318,6 +325,7 @@ func WriteCSV(outputPath string, stats []CampaignStats) error {
 		"campaign_id", "total_impressions", "total_clicks",
 		"total_spend", "total_conversions", "CTR", "CPA",
 	}); err != nil {
+		f.Close()
 		return fmt.Errorf("writing header: %w", err)
 	}
 
@@ -337,13 +345,22 @@ func WriteCSV(outputPath string, stats []CampaignStats) error {
 			cpa,
 		}
 		if err := w.Write(record); err != nil {
+			f.Close()
 			return fmt.Errorf("writing record: %w", err)
 		}
 	}
 
 	w.Flush()
 	if err := w.Error(); err != nil {
+		f.Close()
 		return fmt.Errorf("flushing CSV writer: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fmt.Errorf("syncing output file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("closing output file: %w", err)
 	}
 	return nil
 }

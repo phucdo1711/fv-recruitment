@@ -133,7 +133,7 @@ func parseHeader(headerLine []byte) (columnIndices, error) {
 		idx[string(bytes.TrimSpace(field))] = i
 	}
 
-	required := []string{"campaign_id", "date", "impressions", "clicks", "spend", "conversions"}
+	required := []string{"campaign_id", "impressions", "clicks", "spend", "conversions"}
 	for _, req := range required {
 		if _, ok := idx[req]; !ok {
 			return columnIndices{}, fmt.Errorf("missing required column: %s", req)
